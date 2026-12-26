@@ -26,6 +26,9 @@ import (
 // version may be set at build time with -ldflags "-X main.version=vX.Y.Z".
 var version = "dev"
 
+// transport carries all HTTP traffic; nil means the default. Tests replace it.
+var transport http.RoundTripper
+
 func main() {
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, nil)))
 	// Load .env when present; real environment variables take precedence
@@ -94,9 +97,9 @@ func runSync(ctx context.Context, sourceName string, args []string) error {
 	if err != nil {
 		return err
 	}
-	sourceHTTP := &http.Client{Timeout: cfg.HTTPTimeout}
+	sourceHTTP := &http.Client{Timeout: cfg.HTTPTimeout, Transport: transport}
 	sink := onyx.NewClient(cfg.OnyxBaseURL, cfg.OnyxAPIKey, cfg.OnyxCCPairID, cfg.OnyxIngestionPath,
-		&http.Client{Timeout: cfg.OnyxHTTPTimeout})
+		&http.Client{Timeout: cfg.OnyxHTTPTimeout, Transport: transport})
 
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -109,7 +112,9 @@ func runSync(ctx context.Context, sourceName string, args []string) error {
 	var stateFile string
 	// marker is what a resume cursor saved by this sync carries; a resumed
 	// run inherits it from the interrupted one.
-	marker := ingest.ResumeState{Started: time.Now().UTC()}
+	started := time.Now().UTC()
+	marker := ingest.ResumeState{Started: started}
+	var failedBefore bool // inherited from the interrupted run
 
 	switch sourceName {
 	case "confluence":
@@ -202,6 +207,11 @@ func runSync(ctx context.Context, sourceName string, args []string) error {
 				if st.Resume != nil && st.Source == sourceName && st.Resume.ValidFor(cfg.ConfluenceCQL, since) {
 					resumable.ResumeFrom(st.Resume.NextURL)
 					marker = *st.Resume
+					failedBefore = marker.Failed
+					// A full rescan inherits nothing from the interrupted run.
+					resumable.SetRejectHook(func() {
+						marker.Started, marker.Failed, failedBefore = started, false, false
+					})
 					slog.Info("resuming from saved cursor", "state_file", stateFile)
 				}
 				marker.CQL, marker.Since = cfg.ConfluenceCQL, since
@@ -237,7 +247,7 @@ func runSync(ctx context.Context, sourceName string, args []string) error {
 	if err == nil && incremental && !opts.DryRun && !truncated {
 		if stats.Failed > 0 || marker.Failed {
 			slog.Warn("documents failed; checkpoint not advanced, resume cursor cleared",
-				"failed", stats.Failed, "failed_before_resume", stats.Failed == 0, "state_file", stateFile)
+				"failed", stats.Failed, "failed_before_resume", failedBefore, "state_file", stateFile)
 			if st.Resume != nil {
 				st.Resume = nil
 				if serr := ingest.SaveState(stateFile, st); serr != nil {

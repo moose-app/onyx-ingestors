@@ -17,64 +17,98 @@ import (
 	"onyx-ingestor/internal/ingest"
 )
 
-// interruptedRun runs an incremental sync that dies after its first batch and
-// returns a function that resumes it.
-func interruptedRun(t *testing.T, ingestStatus int) (path string, resume func()) {
+type transportFunc func(*http.Request) (*http.Response, error)
+
+func (f transportFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+var seeded = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+
+// interruptedRun runs an incremental sync from an existing checkpoint that dies
+// after its first batch, and returns a function that resumes it. An expired
+// cursor is rejected on resume, forcing a rescan.
+func interruptedRun(t *testing.T, ingestStatus int, expired bool) (path string, resume func()) {
 	t.Helper()
-	broken := true
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	resumed, firstPages := false, 0
+	handler := func(w http.ResponseWriter, r *http.Request) {
+		cursor := r.URL.Query().Get("cursor")
 		switch {
 		case r.URL.Path == "/rest/api/search":
 			_, _ = io.WriteString(w, `{"totalSize":2}`)
 		case r.Method == http.MethodPost:
 			body, _ := io.ReadAll(r.Body)
-			if strings.Contains(string(body), "confluence-1") {
+			if !resumed && strings.Contains(string(body), "confluence-1") {
 				w.WriteHeader(ingestStatus)
 			}
-		case r.URL.Query().Get("cursor") == "":
-			_, _ = io.WriteString(w, `{"results":[{"id":"1"}],"_links":{"next":"/rest/api/content/search?cursor=b"}}`)
-		case broken:
+		case cursor == "":
+			firstPages++
+			next := "b"
+			if resumed {
+				next = "c"
+			}
+			_, _ = io.WriteString(w, `{"results":[{"id":"1"}],"_links":{"next":"/rest/api/content/search?cursor=`+next+`"}}`)
+		case cursor == "b" && (!resumed || expired):
 			w.WriteHeader(http.StatusBadRequest)
 		default:
 			_, _ = io.WriteString(w, `{"results":[{"id":"2"}]}`)
 		}
-	}))
-	t.Cleanup(srv.Close)
+	}
+	transport = transportFunc(func(r *http.Request) (*http.Response, error) {
+		rec := httptest.NewRecorder()
+		handler(rec, r)
+		return rec.Result(), nil
+	})
+	t.Cleanup(func() { transport = nil })
 	for k, v := range map[string]string{
-		config.EnvConfluenceBaseURL: srv.URL, config.EnvConfluenceToken: "t",
+		config.EnvConfluenceBaseURL: "https://confluence.example.com", config.EnvConfluenceToken: "t",
 		config.EnvConfluenceAuthType: "bearer", config.EnvConfluenceCQL: "type=page",
-		config.EnvConfluenceAttachments: "off", config.EnvOnyxBaseURL: srv.URL,
+		config.EnvConfluenceAttachments: "off", config.EnvOnyxBaseURL: "https://onyx.example.com",
 		config.EnvOnyxAPIKey: "k", config.EnvOnyxCCPairID: "1",
 	} {
 		t.Setenv(k, v)
 	}
 	path = filepath.Join(t.TempDir(), "state.json")
+	require.NoError(t, ingest.SaveState(path, ingest.State{Source: "confluence", LastSync: seeded}))
 	args := []string{"--incremental", "--state-file", path}
 	require.Error(t, runSync(context.Background(), "confluence", args))
 	return path, func() {
-		broken = false
+		resumed = true
 		require.NoError(t, runSync(context.Background(), "confluence", args))
+		want := 1 // only the interrupted run reads the first batch
+		if expired {
+			want = 2
+		}
+		assert.Equal(t, want, firstPages)
 	}
 }
 
 func TestResumedRunCheckpointsOriginalStart(t *testing.T) {
-	path, resume := interruptedRun(t, http.StatusOK)
+	path, resume := interruptedRun(t, http.StatusOK, false)
 	interrupted := time.Now().UTC()
 	resume()
 
 	st, err := ingest.LoadState(path)
 	require.NoError(t, err)
 	assert.Nil(t, st.Resume)
-	assert.False(t, st.LastSync.IsZero())
+	assert.True(t, st.LastSync.After(seeded), "checkpoint must advance")
 	assert.True(t, st.LastSync.Before(interrupted), "LastSync must predate the interruption")
 }
 
 func TestResumedRunHoldsCheckpointAfterEarlierFailure(t *testing.T) {
-	path, resume := interruptedRun(t, http.StatusBadRequest)
+	path, resume := interruptedRun(t, http.StatusBadRequest, false)
 	resume()
 
 	st, err := ingest.LoadState(path)
 	require.NoError(t, err)
 	assert.Nil(t, st.Resume, "next run must rescan from the start")
-	assert.True(t, st.LastSync.IsZero(), "checkpoint must not pass the failed document")
+	assert.True(t, st.LastSync.Equal(seeded), "checkpoint must not pass the failed document")
+}
+
+func TestRejectedCursorRescanForgetsEarlierRun(t *testing.T) {
+	path, resume := interruptedRun(t, http.StatusBadRequest, true)
+	interrupted := time.Now().UTC()
+	resume()
+
+	st, err := ingest.LoadState(path)
+	require.NoError(t, err)
+	assert.True(t, st.LastSync.After(interrupted), "a full rescan checkpoints its own start")
 }

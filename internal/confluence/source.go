@@ -36,6 +36,8 @@ type Source struct {
 	// cursorHook, when set, is invoked after each fetched batch with the
 	// _links.next a future run may resume from.
 	cursorHook func(cursor string)
+	// rejectHook, when set, is invoked if the resume cursor is rejected.
+	rejectHook func()
 	// attachments gates the attachment second stream; see SetAttachments
 	// and streamAttachments. Zero value = disabled.
 	attachments AttachmentOptions
@@ -74,6 +76,12 @@ func (s *Source) ResumeFrom(cursor string) {
 // finished and nothing is left to resume.
 func (s *Source) SetCursorHook(hook func(cursor string)) {
 	s.cursorHook = hook
+}
+
+// SetRejectHook registers the callback invoked when the resume cursor is
+// rejected and the stream restarts from the beginning.
+func (s *Source) SetRejectHook(hook func()) {
+	s.rejectHook = hook
 }
 
 // incrementalCQL returns the query to run and whether it is ordered by
@@ -149,6 +157,9 @@ func (s *Source) streamPages(ctx context.Context, emit func(onyx.Document) error
 				slog.Warn("resume cursor rejected by confluence; restarting from the beginning",
 					"error", err)
 				next, resuming = "", false
+				if s.rejectHook != nil {
+					s.rejectHook()
+				}
 				pageNum--
 				continue
 			}

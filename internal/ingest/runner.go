@@ -30,6 +30,9 @@ type ResumableSource interface {
 	// SetCursorHook registers a callback invoked after each successfully
 	// fetched batch with the cursor a future run may resume from.
 	SetCursorHook(hook func(cursor string))
+	// SetRejectHook registers a callback invoked when the resume cursor is
+	// rejected and the stream restarts from the beginning.
+	SetRejectHook(hook func())
 }
 
 // Sink ingests a single Onyx document.
