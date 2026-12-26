@@ -154,7 +154,8 @@ type Options struct {
 
 // Retry policy for Confluence calls, modeled on the Onyx connector's
 // _handle_http_error: bounded attempts, Retry-After honored, exponential
-// backoff otherwise, and progressive page-size reduction on 5xx.
+// backoff otherwise, and progressive page-size reduction on 5xx or a body
+// read error.
 const (
 	// maxRequestAttempts bounds retries per request (initial + retries).
 	maxRequestAttempts = 5
@@ -165,8 +166,8 @@ const (
 	// pathologically large values, and sub-second pauses don't help.
 	retryAfterMin = 2
 	retryAfterMax = 60
-	// minSearchLimit prevents the progressive reduction on 5xx from
-	// degenerating into single-item fetches.
+	// minSearchLimit keeps the progressive reduction from degenerating
+	// into single-item fetches.
 	minSearchLimit = 5
 )
 
