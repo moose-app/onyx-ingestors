@@ -176,10 +176,13 @@ func (s *Source) streamPages(ctx context.Context, emit func(onyx.Document) error
 			}
 		}
 		next = res.Links.Next
+		if len(res.Results) == 0 {
+			next = "" // Confluence may link past an empty batch
+		}
 		if s.cursorHook != nil {
 			s.cursorHook(next)
 		}
-		if len(res.Results) == 0 || next == "" {
+		if next == "" {
 			return nil
 		}
 		if newPages == 0 {

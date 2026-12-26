@@ -395,6 +395,7 @@ func TestStreamClearsCursorOnCleanStop(t *testing.T) {
 	cases := map[string]string{
 		"incremental cutoff": `{"results":[{"id":"2","version":{"when":"2026-01-01T00:00:00Z"}}],` + next + `}`,
 		"only seen pages":    fresh,
+		"empty batch":        `{"results":[],` + next + `}`,
 	}
 	for name, second := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -440,4 +441,19 @@ func TestSearchPagesHalvesLimitOnBodyReadError(t *testing.T) {
 	_, err = c.SearchPages(context.Background(), "type=page", 0, 50)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"50", "25"}, limits)
+}
+
+func TestStreamKeepsCursorAtMaxPages(t *testing.T) {
+	hc := &http.Client{Transport: roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+		return cannedResponse(http.StatusOK,
+			`{"results":[{"id":"1"}],"_links":{"next":"/rest/api/content/search?cursor=b"}}`), nil
+	})}
+	c, err := NewClient(Options{BaseURL: "https://ex.atlassian.net/wiki", Auth: basicAuth()}, hc)
+	require.NoError(t, err)
+	src := NewSource(c, "type=page", 1, 1)
+	var cursor string
+	src.SetCursorHook(func(n string) { cursor = n })
+
+	require.NoError(t, src.Stream(context.Background(), func(onyx.Document) error { return nil }))
+	assert.Equal(t, "/rest/api/content/search?cursor=b", cursor)
 }
