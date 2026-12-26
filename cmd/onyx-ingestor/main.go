@@ -201,11 +201,18 @@ func runSync(ctx context.Context, sourceName string, args []string) error {
 					slog.Info("resuming from saved cursor", "state_file", stateFile)
 				}
 				resumable.SetCursorHook(func(next string) {
-					if next == "" {
-						return
-					}
 					st.Source = sourceName
-					st.Resume = &ingest.ResumeState{CQL: cfg.ConfluenceCQL, Since: since, NextURL: next}
+					if next == "" {
+						// The page stream finished; drop the marker now so a
+						// later attachment failure cannot make the next full
+						// sync resume mid-stream and skip earlier pages.
+						if st.Resume == nil {
+							return
+						}
+						st.Resume = nil
+					} else {
+						st.Resume = &ingest.ResumeState{CQL: cfg.ConfluenceCQL, Since: since, NextURL: next}
+					}
 					if serr := ingest.SaveState(stateFile, st); serr != nil {
 						slog.Warn("could not save resume checkpoint", "state_file", stateFile, "error", serr)
 					}
