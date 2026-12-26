@@ -331,16 +331,19 @@ func (c *Client) doSearch(ctx context.Context, reqURL string) (SearchResult, err
 	return out, nil
 }
 
+// errReadBody marks a 200 response whose body failed to arrive.
+var errReadBody = errors.New("read response")
+
 // get fetches reqURL with bounded retries. Transport errors, 429, and 5xx
 // are retryable; Retry-After is honored and otherwise delay grows
-// exponentially. When halveLimit is true, a 5xx also halves the limit
-// query parameter (floor minSearchLimit) and retries the rewritten URL —
+// exponentially. When halveLimit is true, a 5xx or body read error also
+// halves the limit query parameter (floor minSearchLimit) and retries the rewritten URL —
 // Cloud frequently 504s on heavyweight result windows, and lighter
 // windows get through.
 func (c *Client) get(ctx context.Context, reqURL string, halveLimit bool) ([]byte, error) {
 	attemptURL := reqURL
 	var lastErr error
-	attempt := 0
+	var attempt int
 	for attempt = 1; attempt <= maxRequestAttempts; attempt++ {
 		body, status, retryAfter, err := c.doOnce(ctx, attemptURL)
 		if err == nil {
@@ -353,7 +356,7 @@ func (c *Client) get(ctx context.Context, reqURL string, halveLimit bool) ([]byt
 		if attempt == maxRequestAttempts || !retryable {
 			break
 		}
-		if halveLimit && status >= 500 && status < 600 {
+		if halveLimit && (status >= 500 && status < 600 || errors.Is(err, errReadBody)) {
 			if next, ok := halveLimitParam(attemptURL); ok {
 				slog.Warn("confluence request failed; retrying with a smaller limit",
 					"status", status, "attempt", attempt, "limit", limitParamOf(next))
@@ -392,7 +395,7 @@ func (c *Client) doOnce(ctx context.Context, reqURL string) ([]byte, int, string
 	}
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, 0, "", fmt.Errorf("read response: %w", err)
+		return nil, 0, "", fmt.Errorf("%w: %w", errReadBody, err)
 	}
 	return body, resp.StatusCode, "", nil
 }

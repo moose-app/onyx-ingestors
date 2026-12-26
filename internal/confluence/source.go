@@ -70,7 +70,8 @@ func (s *Source) ResumeFrom(cursor string) {
 }
 
 // SetCursorHook registers the callback reporting the resume cursor after
-// each successfully fetched batch.
+// each successfully fetched batch. An empty cursor means the page stream
+// finished and nothing is left to resume.
 func (s *Source) SetCursorHook(hook func(cursor string)) {
 	s.cursorHook = hook
 }
@@ -119,6 +120,11 @@ func (s *Source) streamPages(ctx context.Context, emit func(onyx.Document) error
 	resuming := next != ""
 	seenIDs := make(map[string]struct{})
 	noSpace := 0
+	clearCursor := func() {
+		if s.cursorHook != nil {
+			s.cursorHook("")
+		}
+	}
 	defer func() {
 		if noSpace > 0 {
 			slog.Warn("confluence pages emitted without a space tag: the search response had no space key",
@@ -157,6 +163,7 @@ func (s *Source) streamPages(ctx context.Context, emit func(onyx.Document) error
 			newPages++
 			if s.tooOld(page) {
 				if earlyStop && page.Version.When.Before(s.since.Add(-scanGrace)) {
+					clearCursor()
 					return nil
 				}
 				continue
@@ -178,6 +185,7 @@ func (s *Source) streamPages(ctx context.Context, emit func(onyx.Document) error
 		if newPages == 0 {
 			slog.Info("confluence search returned only previously seen pages; stopping pagination",
 				"page_num", pageNum)
+			clearCursor()
 			return nil
 		}
 	}

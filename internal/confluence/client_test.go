@@ -12,6 +12,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"onyx-ingestor/internal/onyx"
 )
 
 const searchJSON = `{
@@ -385,4 +387,57 @@ func TestSearchPagesFallsBackToEnvelopeBase(t *testing.T) {
 	require.Len(t, res.Results, 2)
 	assert.Equal(t, "https://ex.atlassian.net/wiki/spaces/X/pages/1", res.Results[0].WebURL())
 	assert.Equal(t, "https://page.override/wiki/x/2", res.Results[1].WebURL())
+}
+
+func TestStreamClearsCursorOnCleanStop(t *testing.T) {
+	const next = `"_links":{"next":"/rest/api/content/search?cursor=b"}`
+	fresh := `{"results":[{"id":"1","version":{"when":"2026-12-20T00:00:00Z"}}],` + next + `}`
+	cases := map[string]string{
+		"incremental cutoff": `{"results":[{"id":"2","version":{"when":"2026-01-01T00:00:00Z"}}],` + next + `}`,
+		"only seen pages":    fresh,
+	}
+	for name, second := range cases {
+		t.Run(name, func(t *testing.T) {
+			var searches int
+			hc := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if strings.Contains(r.URL.Query().Get("cql"), "type=attachment") {
+					return cannedResponse(http.StatusBadRequest, "attachment boom"), nil
+				}
+				searches++
+				if searches == 1 {
+					return cannedResponse(http.StatusOK, fresh), nil
+				}
+				return cannedResponse(http.StatusOK, second), nil
+			})}
+			c, err := NewClient(Options{BaseURL: "https://ex.atlassian.net/wiki", Auth: basicAuth()}, hc)
+			require.NoError(t, err)
+			src := NewIncrementalSource(c, "type=page", time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), 1, 0)
+			src.SetAttachments(AttachmentOptions{Enabled: true})
+			var cursor string
+			src.SetCursorHook(func(n string) { cursor = n })
+
+			err = src.Stream(context.Background(), func(onyx.Document) error { return nil })
+			require.ErrorContains(t, err, "attachment boom")
+			assert.Empty(t, cursor)
+		})
+	}
+}
+
+func TestSearchPagesHalvesLimitOnBodyReadError(t *testing.T) {
+	noSleep(t)
+	var limits []string
+	hc := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		limits = append(limits, r.URL.Query().Get("limit"))
+		resp := cannedResponse(http.StatusOK, searchJSON)
+		if len(limits) == 1 {
+			resp.Body = failReadBody{}
+		}
+		return resp, nil
+	})}
+	c, err := NewClient(Options{BaseURL: "https://ex.atlassian.net/wiki", Auth: basicAuth()}, hc)
+	require.NoError(t, err)
+
+	_, err = c.SearchPages(context.Background(), "type=page", 0, 50)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"50", "25"}, limits)
 }
