@@ -40,7 +40,7 @@ func TestStateResumeRoundTripAndValidity(t *testing.T) {
 	want := State{
 		Source:   "confluence",
 		LastSync: since,
-		Resume:   &ResumeState{CQL: "type=page", Since: since, NextURL: "/rest/api/content/search?cursor=abc"},
+		Resume:   &ResumeState{CQL: "type=page", Since: since, NextURL: "/rest/api/content/search?cursor=abc", Started: since},
 	}
 
 	require.NoError(t, SaveState(path, want))
@@ -52,6 +52,8 @@ func TestStateResumeRoundTripAndValidity(t *testing.T) {
 	assert.True(t, got.Resume.ValidFor("type=page", since))
 	assert.False(t, got.Resume.ValidFor("type=page AND space=X", since), "different CQL must not resume")
 	assert.False(t, got.Resume.ValidFor("type=page", since.Add(time.Hour)), "different window must not resume")
+	got.Resume.Started = time.Time{}
+	assert.False(t, got.Resume.ValidFor("type=page", since), "a cursor without a start time must not resume")
 }
 
 func TestLoadStateCorrupt(t *testing.T) {
