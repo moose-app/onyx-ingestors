@@ -42,6 +42,8 @@ Checkpoint contract (implemented by `internal/ingest/state.go`, reuse it):
   failed document keeps the old timestamp, so the next run re-scans the
   whole window. This trades a small re-scan for never missing content.
 - `--dry-run` never writes the checkpoint.
+- A resume cursor carries the run's start time and failure flag: a resumed
+  run must checkpoint that start, and must not advance past a failure.
 - No checkpoint ⇒ full-sync bootstrap, then record the run start time.
 - Capture the checkpoint timestamp at run *start*, so content modified
   during the run lands in the next window.

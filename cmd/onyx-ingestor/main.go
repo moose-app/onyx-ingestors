@@ -107,6 +107,9 @@ func runSync(ctx context.Context, sourceName string, args []string) error {
 	var truncated bool
 	var incremental bool
 	var stateFile string
+	// marker is what a resume cursor saved by this sync carries; a resumed
+	// run inherits it from the interrupted one.
+	marker := ingest.ResumeState{Started: time.Now().UTC()}
 
 	switch sourceName {
 	case "confluence":
@@ -198,9 +201,11 @@ func runSync(ctx context.Context, sourceName string, args []string) error {
 			if ok {
 				if st.Resume != nil && st.Source == sourceName && st.Resume.ValidFor(cfg.ConfluenceCQL, since) {
 					resumable.ResumeFrom(st.Resume.NextURL)
+					marker = *st.Resume
 					slog.Info("resuming from saved cursor", "state_file", stateFile)
 				}
-				resumable.SetCursorHook(resumeCheckpoint(&st, stateFile, sourceName, cfg.ConfluenceCQL, since))
+				marker.CQL, marker.Since = cfg.ConfluenceCQL, since
+				resumable.SetCursorHook(resumeCheckpoint(&st, stateFile, sourceName, &marker))
 			}
 		}
 		if total, cerr := client.CountPages(ctx, cfg.ConfluenceCQL); cerr != nil {
@@ -213,8 +218,7 @@ func runSync(ctx context.Context, sourceName string, args []string) error {
 		return fmt.Errorf("unsupported source %q: only confluence is implemented", sourceName)
 	}
 
-	syncStarted := time.Now().UTC()
-	stats, err := ingest.Run(ctx, source, sink, opts)
+	stats, err := ingest.Run(ctx, source, failureMarker{sink, &marker}, opts)
 	if af, ok := source.(interface{ AttachmentFailures() int }); ok {
 		stats.Failed += af.AttachmentFailures()
 	}
@@ -231,9 +235,9 @@ func runSync(ctx context.Context, sourceName string, args []string) error {
 	// run re-scans the whole window (cheap: unchanged pages are skipped by
 	// Onyx via doc_updated_at).
 	if err == nil && incremental && !opts.DryRun && !truncated {
-		if stats.Failed > 0 {
+		if stats.Failed > 0 || marker.Failed {
 			slog.Warn("documents failed; checkpoint not advanced, resume cursor cleared",
-				"failed", stats.Failed, "state_file", stateFile)
+				"failed", stats.Failed, "failed_before_resume", stats.Failed == 0, "state_file", stateFile)
 			if st.Resume != nil {
 				st.Resume = nil
 				if serr := ingest.SaveState(stateFile, st); serr != nil {
@@ -242,7 +246,7 @@ func runSync(ctx context.Context, sourceName string, args []string) error {
 			}
 			return nil
 		}
-		if serr := ingest.SaveState(stateFile, ingest.State{Source: sourceName, LastSync: syncStarted}); serr != nil {
+		if serr := ingest.SaveState(stateFile, ingest.State{Source: sourceName, LastSync: marker.Started}); serr != nil {
 			return fmt.Errorf("save sync checkpoint: %w", serr)
 		}
 	}
@@ -258,9 +262,23 @@ func runSync(ctx context.Context, sourceName string, args []string) error {
 	return err
 }
 
+// failureMarker records on marker that a document failed to ingest.
+type failureMarker struct {
+	sink   ingest.Sink
+	marker *ingest.ResumeState
+}
+
+func (f failureMarker) Ingest(ctx context.Context, doc onyx.Document) error {
+	err := f.sink.Ingest(ctx, doc)
+	if err != nil && ctx.Err() == nil {
+		f.marker.Failed = true
+	}
+	return err
+}
+
 // resumeCheckpoint returns a cursor hook that records the resume cursor in
-// st and the state file. An empty cursor clears it.
-func resumeCheckpoint(st *ingest.State, stateFile, sourceName, cql string, since time.Time) func(string) {
+// st and the state file, along with marker. An empty cursor clears it.
+func resumeCheckpoint(st *ingest.State, stateFile, sourceName string, marker *ingest.ResumeState) func(string) {
 	return func(next string) {
 		st.Source = sourceName
 		if next == "" {
@@ -271,7 +289,9 @@ func resumeCheckpoint(st *ingest.State, stateFile, sourceName, cql string, since
 			}
 			st.Resume = nil
 		} else {
-			st.Resume = &ingest.ResumeState{CQL: cql, Since: since, NextURL: next}
+			resume := *marker
+			resume.NextURL = next
+			st.Resume = &resume
 		}
 		if err := ingest.SaveState(stateFile, *st); err != nil {
 			slog.Warn("could not save resume checkpoint", "state_file", stateFile, "error", err)

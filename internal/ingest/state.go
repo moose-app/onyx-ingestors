@@ -32,11 +32,17 @@ type ResumeState struct {
 	// NextURL is the source-specific cursor (for Confluence, the
 	// site-relative _links.next) to resume from.
 	NextURL string `json:"next_url"`
+	// Started is when the interrupted sync first began. A resumed run
+	// checkpoints it, since edits made since may sit before the cursor.
+	Started time.Time `json:"started"`
+	// Failed records that a document before the cursor failed to ingest.
+	Failed bool `json:"failed,omitempty"`
 }
 
 // ValidFor reports whether r may resume a run with this CQL and window.
+// A cursor without a start time cannot be checkpointed safely.
 func (r *ResumeState) ValidFor(cql string, since time.Time) bool {
-	return r.CQL == cql && r.Since.Equal(since) && r.NextURL != ""
+	return r.CQL == cql && r.Since.Equal(since) && r.NextURL != "" && !r.Started.IsZero()
 }
 
 // LoadState reads the sync checkpoint at path. A missing file is not an

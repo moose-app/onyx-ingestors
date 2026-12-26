@@ -15,7 +15,7 @@ func TestResumeCheckpointSavesAndClearsCursor(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state.json")
 	lastSync := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	st := ingest.State{Source: "confluence", LastSync: lastSync}
-	hook := resumeCheckpoint(&st, path, "confluence", "type=page", lastSync)
+	hook := resumeCheckpoint(&st, path, "confluence", &ingest.ResumeState{CQL: "type=page"})
 
 	hook("/rest/next")
 	saved, err := ingest.LoadState(path)

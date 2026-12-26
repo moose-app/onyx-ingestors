@@ -115,7 +115,9 @@ How it works:
   refreshed after every fetched batch. A run cut short (crash, signal,
   API outage) continues from that cursor on the next invocation when the
   CQL and incremental window still match; a stale/rejected cursor falls
-  back to a full rescan, and a clean completion clears the cursor.
+  back to a full rescan, and a clean completion clears the cursor. A
+  resumed run checkpoints the interrupted run's start time, and holds the
+  checkpoint if a document failed before the interruption.
   `--max-pages` runs are treated as intentionally truncated: the cursor
   survives so a follow-up run resumes, and no checkpoint advances.
 - If your `--cql` already contains `ORDER BY`, ordering is left untouched
