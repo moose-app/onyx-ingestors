@@ -154,7 +154,8 @@ type Options struct {
 
 // Retry policy for Confluence calls, modeled on the Onyx connector's
 // _handle_http_error: bounded attempts, Retry-After honored, exponential
-// backoff otherwise, and progressive page-size reduction on 5xx.
+// backoff otherwise, and progressive page-size reduction on 5xx or a body
+// read error.
 const (
 	// maxRequestAttempts bounds retries per request (initial + retries).
 	maxRequestAttempts = 5
@@ -165,8 +166,8 @@ const (
 	// pathologically large values, and sub-second pauses don't help.
 	retryAfterMin = 2
 	retryAfterMax = 60
-	// minSearchLimit prevents the progressive reduction on 5xx from
-	// degenerating into single-item fetches.
+	// minSearchLimit keeps the progressive reduction from degenerating
+	// into single-item fetches.
 	minSearchLimit = 5
 )
 
@@ -331,16 +332,19 @@ func (c *Client) doSearch(ctx context.Context, reqURL string) (SearchResult, err
 	return out, nil
 }
 
+// errReadBody marks a 200 response whose body failed to arrive.
+var errReadBody = errors.New("read response")
+
 // get fetches reqURL with bounded retries. Transport errors, 429, and 5xx
 // are retryable; Retry-After is honored and otherwise delay grows
-// exponentially. When halveLimit is true, a 5xx also halves the limit
-// query parameter (floor minSearchLimit) and retries the rewritten URL —
+// exponentially. When halveLimit is true, a 5xx or body read error also
+// halves the limit query parameter (floor minSearchLimit) and retries the rewritten URL —
 // Cloud frequently 504s on heavyweight result windows, and lighter
 // windows get through.
 func (c *Client) get(ctx context.Context, reqURL string, halveLimit bool) ([]byte, error) {
 	attemptURL := reqURL
 	var lastErr error
-	attempt := 0
+	var attempt int
 	for attempt = 1; attempt <= maxRequestAttempts; attempt++ {
 		body, status, retryAfter, err := c.doOnce(ctx, attemptURL)
 		if err == nil {
@@ -353,7 +357,7 @@ func (c *Client) get(ctx context.Context, reqURL string, halveLimit bool) ([]byt
 		if attempt == maxRequestAttempts || !retryable {
 			break
 		}
-		if halveLimit && status >= 500 && status < 600 {
+		if halveLimit && (status >= 500 && status < 600 || errors.Is(err, errReadBody)) {
 			if next, ok := halveLimitParam(attemptURL); ok {
 				slog.Warn("confluence request failed; retrying with a smaller limit",
 					"status", status, "attempt", attempt, "limit", limitParamOf(next))
@@ -392,7 +396,7 @@ func (c *Client) doOnce(ctx context.Context, reqURL string) ([]byte, int, string
 	}
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, 0, "", fmt.Errorf("read response: %w", err)
+		return nil, 0, "", fmt.Errorf("%w: %w", errReadBody, err)
 	}
 	return body, resp.StatusCode, "", nil
 }

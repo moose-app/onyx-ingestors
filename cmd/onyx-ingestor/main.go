@@ -200,23 +200,7 @@ func runSync(ctx context.Context, sourceName string, args []string) error {
 					resumable.ResumeFrom(st.Resume.NextURL)
 					slog.Info("resuming from saved cursor", "state_file", stateFile)
 				}
-				resumable.SetCursorHook(func(next string) {
-					st.Source = sourceName
-					if next == "" {
-						// The page stream finished; drop the marker now so a
-						// later attachment failure cannot make the next full
-						// sync resume mid-stream and skip earlier pages.
-						if st.Resume == nil {
-							return
-						}
-						st.Resume = nil
-					} else {
-						st.Resume = &ingest.ResumeState{CQL: cfg.ConfluenceCQL, Since: since, NextURL: next}
-					}
-					if serr := ingest.SaveState(stateFile, st); serr != nil {
-						slog.Warn("could not save resume checkpoint", "state_file", stateFile, "error", serr)
-					}
-				})
+				resumable.SetCursorHook(resumeCheckpoint(&st, stateFile, sourceName, cfg.ConfluenceCQL, since))
 			}
 		}
 		if total, cerr := client.CountPages(ctx, cfg.ConfluenceCQL); cerr != nil {
@@ -272,4 +256,25 @@ func runSync(ctx context.Context, sourceName string, args []string) error {
 		}
 	}
 	return err
+}
+
+// resumeCheckpoint returns a cursor hook that records the resume cursor in
+// st and the state file. An empty cursor clears it.
+func resumeCheckpoint(st *ingest.State, stateFile, sourceName, cql string, since time.Time) func(string) {
+	return func(next string) {
+		st.Source = sourceName
+		if next == "" {
+			// Drop the marker now so a later attachment failure cannot make
+			// the next full sync resume mid-stream and skip earlier pages.
+			if st.Resume == nil {
+				return
+			}
+			st.Resume = nil
+		} else {
+			st.Resume = &ingest.ResumeState{CQL: cql, Since: since, NextURL: next}
+		}
+		if err := ingest.SaveState(stateFile, *st); err != nil {
+			slog.Warn("could not save resume checkpoint", "state_file", stateFile, "error", err)
+		}
+	}
 }
