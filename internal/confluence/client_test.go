@@ -282,6 +282,7 @@ func TestSearchPagesRetryExhausted(t *testing.T) {
 	_, err = c.SearchPages(context.Background(), "type=page", 0, minSearchLimit)
 	require.Error(t, err)
 	assert.ErrorContains(t, err, "500")
+	assert.ErrorContains(t, err, "failed after 5 attempts")
 	assert.Equal(t, maxRequestAttempts, attempts)
 }
 
@@ -301,6 +302,48 @@ func TestCountPagesRetriesTransportError(t *testing.T) {
 	total, err := c.CountPages(context.Background(), "type=page")
 	require.NoError(t, err)
 	assert.Equal(t, 42, total)
+}
+
+type failReadBody struct{}
+
+func (failReadBody) Read([]byte) (int, error) { return 0, errors.New("read timeout") }
+func (failReadBody) Close() error             { return nil }
+
+func TestSearchPagesRetriesBodyReadError(t *testing.T) {
+	noSleep(t)
+	var attempts int
+	hc := &http.Client{Transport: roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+		attempts++
+		if attempts == 1 {
+			resp := cannedResponse(http.StatusOK, "")
+			resp.Body = failReadBody{}
+			return resp, nil
+		}
+		return cannedResponse(http.StatusOK, searchJSON), nil
+	})}
+	c, err := NewClient(Options{BaseURL: "https://ex.atlassian.net/wiki", Auth: basicAuth()}, hc)
+	require.NoError(t, err)
+
+	res, err := c.SearchPages(context.Background(), "type=page", 0, 50)
+	require.NoError(t, err)
+	assert.Equal(t, 2, attempts)
+	require.Len(t, res.Results, 1)
+}
+
+func TestSearchPagesNonRetryableReportsActualAttempts(t *testing.T) {
+	noSleep(t)
+	var attempts int
+	hc := &http.Client{Transport: roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+		attempts++
+		return cannedResponse(http.StatusBadRequest, "bad cql"), nil
+	})}
+	c, err := NewClient(Options{BaseURL: "https://ex.atlassian.net/wiki", Auth: basicAuth()}, hc)
+	require.NoError(t, err)
+
+	_, err = c.SearchPages(context.Background(), "type=page", 0, 50)
+	require.Error(t, err)
+	assert.Equal(t, 1, attempts)
+	assert.ErrorContains(t, err, "failed after 1 attempts")
 }
 
 func TestHalveLimitParam(t *testing.T) {

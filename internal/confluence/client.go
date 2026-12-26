@@ -340,7 +340,8 @@ func (c *Client) doSearch(ctx context.Context, reqURL string) (SearchResult, err
 func (c *Client) get(ctx context.Context, reqURL string, halveLimit bool) ([]byte, error) {
 	attemptURL := reqURL
 	var lastErr error
-	for attempt := 1; attempt <= maxRequestAttempts; attempt++ {
+	attempt := 0
+	for attempt = 1; attempt <= maxRequestAttempts; attempt++ {
 		body, status, retryAfter, err := c.doOnce(ctx, attemptURL)
 		if err == nil {
 			return body, nil
@@ -366,7 +367,7 @@ func (c *Client) get(ctx context.Context, reqURL string, halveLimit bool) ([]byt
 			return nil, serr
 		}
 	}
-	return nil, fmt.Errorf("failed after %d attempts: %w", maxRequestAttempts, lastErr)
+	return nil, fmt.Errorf("failed after %d attempts: %w", attempt, lastErr)
 }
 
 // doOnce performs a single GET and returns the body (always fully read and
@@ -391,7 +392,7 @@ func (c *Client) doOnce(ctx context.Context, reqURL string) ([]byte, int, string
 	}
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, resp.StatusCode, "", fmt.Errorf("read response: %w", err)
+		return nil, 0, "", fmt.Errorf("read response: %w", err)
 	}
 	return body, resp.StatusCode, "", nil
 }
