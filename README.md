@@ -110,7 +110,8 @@ How it works:
 - Individual documents that fail to ingest (default budget: 10, tune with
   `--max-failures`, 0 disables) are logged and skipped without aborting
   the run; any failure leaves the checkpoint unchanged so the next
-  incremental run re-scans them.
+  incremental run re-scans them, and the command exits non-zero so cron
+  can retry.
 - Interruption resilience: the state file also holds a resume cursor
   refreshed after every fetched batch. A run cut short (crash, signal,
   API outage) continues from that cursor on the next invocation when the

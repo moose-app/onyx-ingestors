@@ -240,6 +240,11 @@ func runSync(ctx context.Context, sourceName string, args []string) error {
 		"failed", stats.Failed,
 		"dry_run", opts.DryRun,
 	)
+	// Tolerated failures still fail the command so cron retries it.
+	var failedErr error
+	if stats.Failed > 0 || marker.Failed {
+		failedErr = fmt.Errorf("sync incomplete: %d documents failed (failed before resume: %t)", stats.Failed, failedBefore)
+	}
 	// Advance the checkpoint only after a fully clean run. A failure or a
 	// tolerated-but-failed document leaves the old timestamp, so the next
 	// run re-scans the whole window (cheap: unchanged pages are skipped by
@@ -254,7 +259,7 @@ func runSync(ctx context.Context, sourceName string, args []string) error {
 					return fmt.Errorf("save sync checkpoint: %w", serr)
 				}
 			}
-			return nil
+			return failedErr
 		}
 		if serr := ingest.SaveState(stateFile, ingest.State{Source: sourceName, LastSync: marker.Started}); serr != nil {
 			return fmt.Errorf("save sync checkpoint: %w", serr)
@@ -269,7 +274,10 @@ func runSync(ctx context.Context, sourceName string, args []string) error {
 			return fmt.Errorf("save sync checkpoint: %w", serr)
 		}
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	return failedErr
 }
 
 // failureMarker records on marker that a document failed to ingest.
