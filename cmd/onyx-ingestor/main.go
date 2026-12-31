@@ -241,7 +241,7 @@ func runSync(ctx context.Context, sourceName string, args []string) error {
 		"dry_run", opts.DryRun,
 	)
 	// Tolerated failures still fail the command so its caller can retry. A
-	// --max-pages run ignores inherited ones: a retry would not re-send them.
+	// --max-pages run ignores inherited ones: resuming never re-sends them.
 	var failedErr error
 	if stats.Failed > 0 || (marker.Failed && !truncated) {
 		failedErr = fmt.Errorf("sync incomplete: %d documents failed (failed before resume: %t)", stats.Failed, failedBefore)

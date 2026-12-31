@@ -77,7 +77,8 @@ stats (`seen`/`ingested`/`skipped`/`failed`) on exit. Any failed document,
 even within the budget, makes the command exit non-zero, so a document that
 always fails fails every run until it is fixed or excluded from the CQL. A
 resumed run also exits non-zero if a document failed before the interruption;
-with `--max-pages`, only the run where it failed does.
+with `--max-pages`, only the run where it failed does. Retrying that run
+continues past the failed document; only a run from the beginning re-sends it.
 
 ## Incremental syncs
 
