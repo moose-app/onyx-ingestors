@@ -73,7 +73,11 @@ attachment's own version timestamp, so steady-state runs only download
 what changed.
 
 The run stops on the first **page** or exceeded failure budget and prints
-stats (`seen`/`ingested`/`skipped`/`failed`) on exit.
+stats (`seen`/`ingested`/`skipped`/`failed`) on exit. Any failed document,
+even within the budget, makes the command exit non-zero, so a document that
+always fails fails every run until it is fixed or excluded from the CQL. A
+resumed run also exits non-zero if a document failed before the interruption;
+with `--max-pages`, only the run where it failed does.
 
 ## Incremental syncs
 
@@ -110,8 +114,7 @@ How it works:
 - Individual documents that fail to ingest (default budget: 10, tune with
   `--max-failures`, 0 disables) are logged and skipped without aborting
   the run; any failure leaves the checkpoint unchanged so the next
-  incremental run re-scans them, and the command exits non-zero so cron
-  can retry.
+  incremental run re-scans them.
 - Interruption resilience: the state file also holds a resume cursor
   refreshed after every fetched batch. A run cut short (crash, signal,
   API outage) continues from that cursor on the next invocation when the
@@ -133,7 +136,8 @@ working directory, so `cd` first):
 
 For rotation keep the checkpoint next to the binary; on Kubernetes run the
 same command as a CronJob with a `PersistentVolumeClaim` mounted at the
-state-file path.
+state-file path. Set a low `backoffLimit`: each retry re-scans the window
+since the last checkpoint.
 
 ## Configuration
 

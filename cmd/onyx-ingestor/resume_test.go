@@ -145,3 +145,69 @@ func TestToleratedFailureFailsCommand(t *testing.T) {
 		})
 	}
 }
+
+// serveSync answers page searches with pages(cursor), attachment searches with
+// one attachment whose download fails, and ingests with ingest(body).
+func serveSync(pages func(cursor string) string, ingest func(body string) int) {
+	transport = transportFunc(func(r *http.Request) (*http.Response, error) {
+		rec := httptest.NewRecorder()
+		q := r.URL.Query()
+		switch {
+		case r.Method == http.MethodPost:
+			body, _ := io.ReadAll(r.Body)
+			rec.WriteHeader(ingest(string(body)))
+		case strings.Contains(r.URL.Path, "/download/"):
+			rec.WriteHeader(http.StatusBadRequest)
+		case strings.Contains(q.Get("cql"), "type=attachment"):
+			_, _ = io.WriteString(rec, `{"results":[{"id":"a1","title":"a.txt","_links":{"download":"/download/a1"}}]}`)
+		default:
+			_, _ = io.WriteString(rec, pages(q.Get("cursor")))
+		}
+		return rec.Result(), nil
+	})
+}
+
+func TestFailedAttachmentFailsCommand(t *testing.T) {
+	path, _ := interruptedRun(t, http.StatusOK, false)
+	require.NoError(t, ingest.SaveState(path, ingest.State{Source: "confluence", LastSync: seeded}))
+	t.Setenv(config.EnvConfluenceAttachments, "on")
+	serveSync(func(string) string { return `{"results":[{"id":"1"}]}` }, func(string) int { return http.StatusOK })
+
+	err := runSync(context.Background(), "confluence", []string{"--state-file", path})
+	require.ErrorContains(t, err, "1 documents failed")
+}
+
+func TestInheritedFailure(t *testing.T) {
+	for name, tc := range map[string]struct {
+		resumeArgs []string
+		wantErr    string
+	}{
+		"full run reports it":      {nil, "failed before resume: true"},
+		"max-pages run ignores it": {[]string{"--max-pages", "1"}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path, _ := interruptedRun(t, http.StatusOK, false)
+			require.NoError(t, ingest.SaveState(path, ingest.State{Source: "confluence", LastSync: seeded}))
+			serveSync(func(cursor string) string {
+				if cursor == "" {
+					return `{"results":[{"id":"1"}],"_links":{"next":"/rest/api/content/search?cursor=b"}}`
+				}
+				return `{"results":[{"id":"2"}]}`
+			}, func(body string) int {
+				if strings.Contains(body, "confluence-1") {
+					return http.StatusBadRequest
+				}
+				return http.StatusOK
+			})
+			args := []string{"--state-file", path}
+			require.ErrorContains(t, runSync(context.Background(), "confluence", append(args, "--max-pages", "1")), "1 documents failed")
+
+			err := runSync(context.Background(), "confluence", append(args, tc.resumeArgs...))
+			if tc.wantErr == "" {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, tc.wantErr)
+			}
+		})
+	}
+}

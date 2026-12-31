@@ -240,9 +240,10 @@ func runSync(ctx context.Context, sourceName string, args []string) error {
 		"failed", stats.Failed,
 		"dry_run", opts.DryRun,
 	)
-	// Tolerated failures still fail the command so cron retries it.
+	// Tolerated failures still fail the command so its caller can retry. A
+	// --max-pages run ignores inherited ones: a retry would not re-send them.
 	var failedErr error
-	if stats.Failed > 0 || marker.Failed {
+	if stats.Failed > 0 || (marker.Failed && !truncated) {
 		failedErr = fmt.Errorf("sync incomplete: %d documents failed (failed before resume: %t)", stats.Failed, failedBefore)
 	}
 	// Advance the checkpoint only after a fully clean run. A failure or a
